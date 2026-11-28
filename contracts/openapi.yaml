@@ -250,7 +250,7 @@ components:
         limits:
           type: object
           description: Current limits for the request body and the collection's branches, path depth, items, vertices, and triangles.
-          required: [maxBodyBytes, maxBranches, maxPathDepth, maxItems, maxVertices, maxTriangles]
+          required: [maxBodyBytes, maxBranches, maxPathDepth, maxItems, maxVertices, maxTriangles, maxGroupDepth]
           properties:
             maxBodyBytes: { type: integer, minimum: 1 }
             maxBranches: { type: integer, minimum: 1 }
@@ -258,6 +258,7 @@ components:
             maxItems: { type: integer, minimum: 1 }
             maxVertices: { type: integer, minimum: 1 }
             maxTriangles: { type: integer, minimum: 1 }
+            maxGroupDepth: { type: integer, minimum: 1 }
     Receipt:
       type: object
       required: [requestId, state]

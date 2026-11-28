@@ -2,6 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Tor API Geometry Collection",
   "description": "The geometry tree used for Asterism Input writes and Output reads. A write requires at least one geometry item.",
+  "x-tor-max-group-depth": 16,
   "type": "object",
   "required": ["schemaVersion", "units", "space", "branches"],
   "additionalProperties": false,
@@ -139,6 +140,19 @@
                 "maxItems": 3,
                 "items": { "$ref": "#/$defs/nonnegativeInt32" }
               }
+            }
+          }
+        },
+        {
+          "title": "Geometry Group",
+          "description": "One item containing ordered geometry members, including nested groups. Members use the Collection coordinate space and count toward its limits.",
+          "required": ["members"],
+          "properties": {
+            "kind": { "const": "group" },
+            "members": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/geometry" }
             }
           }
         },

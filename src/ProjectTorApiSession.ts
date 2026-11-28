@@ -328,7 +328,7 @@ export class ProjectTorApiSession<Prepared> {
       canRead, canWrite, availabilityReason,
       kinds: GEOMETRY_KINDS,
       mediaTypes: ['application/json'],
-      limits: { ...this.geometryLimits, maxBodyBytes },
+      limits: { ...this.geometryLimits, maxBodyBytes, maxGroupDepth: schema['x-tor-max-group-depth'] },
     };
   }
 }

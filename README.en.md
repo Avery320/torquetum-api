@@ -133,6 +133,7 @@ Each branch has a `path` and `items`. A path is a nonempty array of nonnegative 
 | Plane | `plane` | `origin` is an XYZ position, `normal` is the plane normal, and `direction` is the reference X direction. Both vectors must be nonzero and nonparallel. |
 | Box | `box` | `plane` contains `origin`, `normal`, and `direction`. Supply a strictly increasing `[min, max]` range for each of `x`, `y`, and `z` along the plane's local axes. |
 | Mesh | `triangle-mesh` | `positions` contains at least three XYZ vertices and `triangles` contains at least one face. Each face has three valid zero-based vertex indices and a positive area. |
+| Geometry Group | `group` | `members` contains at least one geometry and preserves member order and nested Groups. A Group occupies one branch item and its members use Project coordinates. |
 | Surface and BRep | `brep-step` | Set `shapeType` to `face` for a single face, `shell` for a shell, or `solid` for a solid. Supply the complete STEP Part 21 text for one connected shape in `step`. |
 
 Each client adapter maps its source geometry to the representations above. Exact curve conversion preserves shape, closure, and parameterization. Standalone circles, arcs, ellipses, and general NURBS curves, along with SubD, block instances, and point clouds, have no dedicated `kind`. If approximation is acceptable, choose a tolerance in the source application and convert curves to polylines or surfaces to triangle meshes.
@@ -140,7 +141,9 @@ Each client adapter maps its source geometry to the representations above. Exact
 - Triangulate quads or polygons in the source before writing the indices. Vertex normals, UVs, colors, and polygon groups are outside the exchange format.
 - Multiple disconnected BReps can be separate items in the same Collection. The receiver checks `shapeType` and uses the units declared in the STEP text. Torquetum uses the CAD shape for operations and generates a display mesh. Face and edge indices can differ after import into another kernel.
 
-Use the samples below as a starting point for your own Collection. For Rhino geometry conversion and Grasshopper instructions, see the Nuncius guide. [Basic collection](fixtures/geometry-collection-basic.json) · [Mixed BRep collection](fixtures/geometry-collection.json) · [Geometry Collection Schema](contracts/geometry-collection.schema.json) · [Nuncius guide](https://github.com/Avery320/nuncius#readme)
+Group members count toward the Collection's item, vertex, and triangle limits. `GET /v0.0/project` reports the nesting limit as `limits.maxGroupDepth`. Null slots belong to branches.
+
+Use the samples below as a starting point for your own Collection. For Rhino geometry conversion and Grasshopper instructions, see the Nuncius guide. [Basic collection](fixtures/geometry-collection-basic.json) · [Mixed BRep collection](fixtures/geometry-collection.json) · [Nested Group collection](fixtures/geometry-collection-group.json) · [Geometry Collection Schema](contracts/geometry-collection.schema.json) · [Nuncius guide](https://github.com/Avery320/nuncius#readme)
 
 ## Structure
 

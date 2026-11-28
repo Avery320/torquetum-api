@@ -1,0 +1,32 @@
+{
+  "schemaVersion": "0.0",
+  "units": "m",
+  "space": "project",
+  "branches": [
+    {
+      "path": [2, 0],
+      "items": [
+        {
+          "kind": "group",
+          "members": [
+            { "kind": "point", "position": [1.493, 0, 0] },
+            {
+              "kind": "group",
+              "members": [
+                { "kind": "line", "start": [1.493, 0, 0], "end": [1.493, 0, 1], "domain": [0, 1] },
+                {
+                  "kind": "triangle-mesh",
+                  "positions": [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+                  "triangles": [[0, 1, 2]]
+                }
+              ]
+            }
+          ]
+        },
+        null,
+        { "kind": "point", "position": [1.493, 0, 0] }
+      ]
+    },
+    { "path": [2, 1], "items": [] }
+  ]
+}

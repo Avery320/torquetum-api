@@ -135,6 +135,7 @@ python3 examples/python/asterism-exchange-smoke.py source result
 | 平面（Plane） | `plane` | `origin` 為 XYZ 座標，`normal` 為法向量，`direction` 為 X 軸的參考方向。兩向量須非零且不平行。 |
 | 方體（Box） | `box` | `plane` 包含 `origin`、`normal`、`direction`。在該平面所定的座標系下，以 `x`、`y`、`z` 各自填入嚴格遞增的 `[min, max]` 尺寸範圍。 |
 | 網格（Mesh） | `triangle-mesh` | `positions` 至少有三個 XYZ 頂點，`triangles` 至少有一個三角面。每個面用三個從 0 起算的有效頂點索引，面積必須大於零。 |
+| 幾何群組（Geometry Group） | `group` | `members` 包含一個以上的幾何，依序保留成員與巢狀群組。群組在分支中佔一個項目，成員使用相同的專案座標。 |
 | 曲面與 BRep | `brep-step` | `shapeType` 填單一面 `face`、殼 `shell` 或實體 `solid`。`step` 提供一個連通形狀的完整 STEP Part 21 文字。 |
 
 外部軟體的轉接程式負責將來源幾何轉成上表的表示。精確曲線轉換需保留形狀、閉合狀態和參數。獨立的圓、圓弧、橢圓和一般 NURBS 曲線，以及 SubD、圖塊實例和點雲，沒有專用的 `kind`。若使用者接受近似，可先在來源端指定容差，把曲線轉成折線或把曲面轉成三角網格。
@@ -142,7 +143,9 @@ python3 examples/python/asterism-exchange-smoke.py source result
 - 網格來源有四邊面或多邊面時，先三角化。法向量、UV、頂點顏色及多邊面分組不在交換資料中。
 - 多個不連通的 BRep 可各自放入同一份 Collection。接收端核對 `shapeType` 並使用 STEP 宣告的單位。Torquetum 以 CAD 形狀進行運算，並另產生顯示網格。兩個核心匯入後的面和邊索引可能不同。
 
-可沿用下列樣本建立自己的 Collection。Grasshopper 操作與 Rhino 幾何轉換請參照 Nuncius 使用說明。 [基本 Collection](fixtures/geometry-collection-basic.json) · [混合 BRep Collection](fixtures/geometry-collection.json) · [Geometry Collection Schema](contracts/geometry-collection.schema.json) · [Nuncius 使用說明](https://github.com/Avery320/nuncius#readme)
+群組成員也計入整份 Collection 的項目、頂點及三角面上限。可從 `GET /v0.0/project` 的 `limits.maxGroupDepth` 查詢群組巢狀上限。分支中的 `null` 仍用於保留空槽，群組成員須為幾何。
+
+可沿用下列樣本建立自己的 Collection。Grasshopper 操作與 Rhino 幾何轉換請參照 Nuncius 使用說明。 [基本 Collection](fixtures/geometry-collection-basic.json) · [混合 BRep Collection](fixtures/geometry-collection.json) · [巢狀 Group Collection](fixtures/geometry-collection-group.json) · [Geometry Collection Schema](contracts/geometry-collection.schema.json) · [Nuncius 使用說明](https://github.com/Avery320/nuncius#readme)
 
 ## 專案結構
 
