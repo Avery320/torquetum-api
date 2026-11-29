@@ -18,7 +18,6 @@ interface ProjectAccess<Prepared> {
   readonly projectName: string;
   readonly mode: ProjectTorApiAccess;
   readonly busy: boolean;
-  readonly editing: boolean;
   readonly exchange?: () => TorApiGeometryExchange<Prepared>;
 }
 
@@ -40,10 +39,9 @@ interface Grant extends TorApiGrantInfo {
   readonly abort: AbortController;
 }
 
-interface Connection<Prepared> {
+interface Connection {
   readonly instanceId: string;
   readonly projectId: string;
-  readonly geometryRequests: TorApiGeometryRequests<Prepared>;
   pending?: Promise<void> | undefined;
   registration?: Awaited<ReturnType<TorApiBridge['register']>>;
 }
@@ -69,8 +67,8 @@ const error = (status: number, code: string, message: string): TorApiResponse =>
 });
 const invalidInvite = () => error(401, 'INVITE_INVALID', 'Get a new Tor API invitation from the intended project.');
 const invalidGrant = () => error(401, 'PAIRING_REQUIRED', 'Pair again with the intended project.');
-const readyForPairing = ({ mode, busy, editing }: ProjectAccess<unknown>): boolean => (
-  mode !== 'pending' && !busy && !editing
+const readyForPairing = ({ mode, busy }: ProjectAccess<unknown>): boolean => (
+  mode !== 'pending' && !busy
 );
 const allowsWrite = ({ mode }: ProjectAccess<unknown>, scope: TorApiScope): boolean => mode === 'standalone' && scope === 'write';
 
@@ -90,7 +88,9 @@ function parsePair(body: Uint8Array): { credential: string; clientName: string; 
  * Replacing the connection revokes that instance's grants and cancels their work.
  */
 export class ProjectTorApiSession<Prepared> {
-  private connection?: Connection<Prepared> | undefined;
+  private connection?: Connection | undefined;
+  // A reconnect revokes the old grant. Its write still owns admission until cleanup finishes.
+  private readonly geometryRequests = new TorApiGeometryRequests<Prepared>();
   private invite?: Invite | undefined;
   private readonly grants = new Map<string, Grant>();
   private readonly remembered: RememberedGrants;
@@ -115,6 +115,7 @@ export class ProjectTorApiSession<Prepared> {
     const old = this.connection;
     this.connection = undefined;
     this.clearInvite();
+    // Cancel writes owned by the retiring grants. Delivery storage follows the Project runtime.
     for (const grant of this.grants.values()) grant.abort.abort();
     this.grants.clear();
     old?.registration?.unregister();
@@ -187,8 +188,8 @@ export class ProjectTorApiSession<Prepared> {
     if (this.connection && project?.projectId !== this.connection.projectId) this.invalidate();
     if (this.disposed || !project || project.mode === 'pending') return Promise.resolve();
     if (this.connection) return this.connection.pending ?? Promise.resolve();
-    const connection: Connection<Prepared> = {
-      projectId: project.projectId, instanceId: this.createUuid(), geometryRequests: new TorApiGeometryRequests(),
+    const connection: Connection = {
+      projectId: project.projectId, instanceId: this.createUuid(),
     };
     this.connection = connection;
     connection.pending = this.bridge.register(connection.instanceId, connection.projectId, (request) => this.handle(connection, request), () => {
@@ -226,7 +227,7 @@ export class ProjectTorApiSession<Prepared> {
     return !grant.rememberedHash || this.remembered.get(projectId, grant.rememberedHash)?.id === grant.id;
   }
 
-  private handle(connection: Connection<Prepared>, request: TorApiRequest): TorApiResponse | Promise<TorApiResponse> {
+  private handle(connection: Connection, request: TorApiRequest): TorApiResponse | Promise<TorApiResponse> {
     const { instanceId, registration } = connection;
     const project = this.projectFor(connection);
     const pairing = request.route === 'pair';
@@ -284,16 +285,16 @@ export class ProjectTorApiSession<Prepared> {
     grant.lastUsedAt = now;
     this.changed();
     if (request.route === 'project') return { status: 200, body: this.info(project, grant.scope, instanceId, maxBodyBytes) };
-    return connection.geometryRequests.handle(request, (mode) => this.accessExchange(connection, token, grant, mode), grant);
+    return this.geometryRequests.handle(request, (mode) => this.accessExchange(connection, token, grant, mode), grant);
   }
 
-  private projectFor(connection: Connection<Prepared>): ProjectAccess<Prepared> | undefined {
+  private projectFor(connection: Connection): ProjectAccess<Prepared> | undefined {
     if (this.connection !== connection) return undefined;
     const project = this.readProject();
     return project?.projectId === connection.projectId ? project : undefined;
   }
 
-  private accessExchange(connection: Connection<Prepared>, token: string, grant: Grant, access: 'read' | 'write') {
+  private accessExchange(connection: Connection, token: string, grant: Grant, access: 'read' | 'write') {
     const project = this.projectFor(connection);
     if (!project || this.grants.get(token) !== grant || grant.expiresAt <= Date.now()
       || !this.isRememberedGrantCurrent(project.projectId, grant)) {
@@ -305,7 +306,6 @@ export class ProjectTorApiSession<Prepared> {
     if (!project.exchange) {
       throw new GeometryAccessError(409, 'PROJECT_NOT_RUNNING', 'Open the paired Project in Studio to exchange geometry.');
     }
-    if (project.editing) throw new GeometryAccessError(409, 'PROJECT_BUSY', 'Finish the current geometry edit first.');
     if (access === 'write') {
       if (!allowsWrite(project, grant.scope)) {
         throw new GeometryAccessError(403, 'READ_ONLY', 'This project is available for read-only access.');
@@ -316,11 +316,11 @@ export class ProjectTorApiSession<Prepared> {
   }
 
   private info(project: ProjectAccess<Prepared>, scope: TorApiScope, instanceId: string, maxBodyBytes: number) {
-    const { projectId, projectName, mode, busy, editing, exchange } = project;
-    const canRead = mode !== 'pending' && !editing;
+    const { projectId, projectName, mode, busy, exchange } = project;
+    const canRead = mode !== 'pending';
     const canWrite = allowsWrite(project, scope) && readyForPairing(project);
     const availabilityReason = mode === 'pending' ? 'PROJECT_SYNC_PENDING'
-      : busy || editing ? 'PROJECT_BUSY'
+      : busy ? 'PROJECT_BUSY'
       : !exchange ? 'PROJECT_NOT_RUNNING'
       : canWrite ? undefined : 'READ_ONLY';
     return {

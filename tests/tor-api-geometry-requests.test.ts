@@ -2,7 +2,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import fixture from '../fixtures/connection.json';
 import basicCollection from '../fixtures/geometry-collection-basic.json';
 import { TorApiBridge, type TorApiRequest } from '../src/TorApiBridge.js';
-import { GeometryAccessError, type TorApiGeometryExchange } from '../src/TorApiGeometryRequests.js';
+import { GeometryAccessError, type GeometryDelivery, type TorApiGeometryExchange } from '../src/TorApiGeometryRequests.js';
 import { ProjectTorApiSession, type ProjectTorApiAccess } from '../src/ProjectTorApiSession.js';
 import bridgeFixture from './fixtures/bridge.json';
 
@@ -16,34 +16,20 @@ const geometryLimits = { maxBranches: 4, maxPathDepth: 2, maxItems: 8, maxVertic
 const { maxBodyBytes } = bridgeFixture.bootstrap;
 
 async function setup(storage?: Storage, projectId = 'source') {
-  let etag = '"original"';
-  let output: unknown;
+  let output: GeometryDelivery | undefined;
   let staged: unknown;
   const exchange: TorApiGeometryExchange<unknown> = {
-    list: () => ({ items: [
-      { id: 'in', direction: 'input', etag },
-      { id: 'out', direction: 'output' },
-    ] }),
-    checkWrite(id, ifMatch) {
-      if (id !== 'in') throw new GeometryAccessError(404, 'PORT_NOT_FOUND', 'Input unavailable');
-      if (ifMatch !== etag) throw new GeometryAccessError(412, 'STALE_REVISION', 'Input changed');
+    read: () => output,
+    acknowledge(_id, tag) {
+      if (output && output.etag !== tag) throw new GeometryAccessError(412, 'STALE_REVISION', 'Output changed');
+      output = undefined;
     },
-    read(id) {
-      if (id !== 'out') throw new GeometryAccessError(404, 'PORT_NOT_FOUND', 'Output unavailable');
-      if (!output) throw new GeometryAccessError(409, 'OUTPUT_UNAVAILABLE', 'Press Send on the Output.');
-      return output;
-    },
-    async prepare({ collection }) { return collection; },
-    commit(intent, prepared) {
-      this.checkWrite(intent.portId, intent.ifMatch);
-      staged = prepared;
-      etag = '"' + crypto.randomUUID() + '"';
-      return { id: intent.portId, etag };
-    },
+    async prepare(body) { return JSON.parse(new TextDecoder().decode(body)); },
+    stage(_id, prepared) { staged = prepared; },
   };
-  const replace = vi.spyOn(exchange, 'commit');
+  const replace = vi.spyOn(exchange, 'stage');
   const state = {
-    projectId, projectName: 'Source', busy: false, editing: false,
+    projectId, projectName: 'Source', busy: false,
     mode: 'standalone' as ProjectTorApiAccess, exchange: () => exchange,
   };
   let handler!: Parameters<TorApiBridge['register']>[2];
@@ -73,17 +59,18 @@ async function setup(storage?: Storage, projectId = 'source') {
   const send = (request: TorApiRequest, bearer = token) => handler({ ...request, bearer });
   const get = (request: Omit<TorApiRequest, 'body'>, bearer?: string) => send({ ...request, body: new Uint8Array() }, bearer);
   const read = (bearer?: string) => get({ route: 'asterism-output', portId: 'out' }, bearer);
+  const acknowledge = (ifMatch: string, bearer?: string) => get({ route: 'asterism-acknowledgement', portId: 'out', ifMatch }, bearer);
   const receipt = (requestId: string, bearer?: string) => get({ route: 'receipt', requestId }, bearer);
   const written = async (id: string, status = 200) => vi.waitFor(async () => {
     const response = await receipt(id);
     expect(response).toMatchObject({ status: 200, body: { result: { httpStatus: status } } });
-    return response.body as { result: { httpStatus: number; etag?: string; id?: string; error?: { code: string } } };
+    return response.body as { result: { httpStatus: number; id?: string; error?: { code: string } } };
   });
   async function write(x: number, portId = 'in'): Promise<TorApiRequest & { requestId: string }> {
     const body = bytes(collection(x));
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', body));
     return {
-      route: 'asterism-input', body, portId, ifMatch: etag, mediaType: 'application/json', requestId: crypto.randomUUID(),
+      route: 'asterism-input', body, portId, requestId: crypto.randomUUID(),
       bodySha256: Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join(''),
     };
   }
@@ -91,30 +78,30 @@ async function setup(storage?: Storage, projectId = 'source') {
     const prepare = exchange.prepare.bind(exchange);
     let resume!: () => void;
     const gate = new Promise<void>((resolve) => { resume = resolve; });
+    let enter!: () => void;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
     vi.spyOn(exchange, 'prepare').mockImplementationOnce(async (...args) => {
+      enter();
       await gate;
       return prepare(...args);
     });
-    return resume;
+    return { entered, resume };
   }
   return {
-    state, get, pair, send, replace, write, read, receipt, written, holdDecode, session,
+    state, get, pair, send, replace, write, read, acknowledge, receipt, written, holdDecode, session,
     resume: (credentialHash: string) => handler({
       route: 'pair', body: bytes({ credential: 'synthetic proof', clientName: 'Reconnect' }), credentialHash,
     }),
     reconnect: () => { session.invalidate(); return pair(); },
-    changeTag: () => { etag = '"new-instance"'; },
-    publish: () => { output = staged; },
+    publish: () => (output = { body: bytes(staged), etag: `"${crypto.randomUUID()}"` }),
   };
 }
 
 it('admits one write, returns the same receipt on retry and keeps receipts private to the grant', async () => {
   const app = await setup();
-  expect(await app.send(await app.write(1, 'out'))).toMatchObject(error(404, 'PORT_NOT_FOUND'));
-
-  const first = await app.write(1);
+  const first = await app.write(1, 'not-a-node');
   const next = await app.write(2);
-  const resume = app.holdDecode();
+  const { resume } = app.holdDecode();
   const accepted = await app.send(first);
   expect(accepted).toEqual({ status: 202, body: { requestId: first.requestId }, retryAfterSeconds: 1 });
   expect(await app.send(first)).toEqual(accepted);
@@ -127,36 +114,38 @@ it('admits one write, returns the same receipt on retry and keeps receipts priva
 
   resume();
   const { result } = await app.written(first.requestId);
-  expect(result).toMatchObject({ id: 'in', etag: expect.any(String) });
+  expect(result).toMatchObject({ id: 'not-a-node' });
   expect(await app.send(first)).toEqual(accepted);
   expect(app.replace).toHaveBeenCalledOnce();
 });
 
-it('rechecks graph input version and authorization after asynchronous decoding', async () => {
+it('rechecks authorization before publishing a decoded delivery', async () => {
   const app = await setup();
-  for (const [change, status, code] of [
-    [app.changeTag, 412, 'STALE_REVISION'],
-    [() => { app.state.mode = 'shared-read'; }, 403, 'READ_ONLY'],
-  ] as const) {
-    const request = await app.write(1);
-    const resume = app.holdDecode();
-    expect(await app.send(request)).toMatchObject({ status: 202 });
-    change();
-    resume();
-    expect((await app.written(request.requestId, status)).result).toMatchObject({ error: { code } });
-  }
+  const request = await app.write(1);
+  const { entered, resume } = app.holdDecode();
+  expect(await app.send(request)).toMatchObject({ status: 202 });
+  await entered;
+  app.state.mode = 'shared-read';
+  resume();
+  expect((await app.written(request.requestId, 403)).result).toMatchObject({ error: { code: 'READ_ONLY' } });
+  expect(app.replace).not.toHaveBeenCalled();
   expect(await app.read()).toMatchObject(error(409, 'OUTPUT_UNAVAILABLE'));
 });
 
-it('lets a new pairing write while an invalidated connection is still decoding', async () => {
+it('releases admission only after the old connection has cleaned up', async () => {
   const app = await setup();
   const first = await app.write(1);
-  const resume = app.holdDecode();
+  const { entered, resume } = app.holdDecode();
   expect(await app.send(first)).toMatchObject({ status: 202 });
+  await entered;
   try {
     const token = await app.reconnect();
     const next = await app.write(1.493);
-    expect(await app.send(next, token)).toMatchObject({ status: 202 });
+    expect(await app.send(next, token)).toMatchObject(error(429, 'CAPACITY_EXCEEDED'));
+    resume();
+    await vi.waitFor(async () => {
+      expect(await app.send(next, token)).toMatchObject({ status: 202 });
+    });
     await vi.waitFor(async () => {
       expect(await app.receipt(next.requestId, token)).toMatchObject({ status: 200, body: { state: 'committed' } });
     });
@@ -167,22 +156,25 @@ it('lets a new pairing write while an invalidated connection is still decoding',
   expect(app.replace).toHaveBeenCalledOnce();
 });
 
-it('reads the last published collection independently of staged writes and their receipts', async () => {
+it('releases only the acknowledged output revision independently of input writes', async () => {
   const app = await setup();
   const first = await app.write(1);
   await app.send(first);
   await app.written(first.requestId);
   expect(await app.read()).toMatchObject(error(409, 'OUTPUT_UNAVAILABLE'));
-  app.publish();
+  const firstOutput = app.publish();
   const reader = await app.pair(true);
-  expect(await app.read(reader)).toEqual({ status: 200, body: collection(1) });
+  expect(await app.read(reader)).toEqual({ status: 200, body: bytes(collection(1)), etag: firstOutput.etag });
 
   const next = await app.write(1.493);
   await app.send(next);
   await app.written(next.requestId);
-  expect(await app.read(reader)).toEqual({ status: 200, body: collection(1) });
-  app.publish();
-  expect(await app.read(reader)).toEqual({ status: 200, body: collection(1.493) });
+  const nextOutput = app.publish();
+  expect(await app.acknowledge(firstOutput.etag, reader)).toMatchObject(error(412, 'STALE_REVISION'));
+  expect(await app.read(reader)).toEqual({ status: 200, body: bytes(collection(1.493)), etag: nextOutput.etag });
+  expect(await app.acknowledge(nextOutput.etag, reader)).toEqual({ status: 204 });
+  expect(await app.acknowledge(nextOutput.etag, reader)).toEqual({ status: 204 });
+  expect(await app.read(reader)).toMatchObject(error(409, 'OUTPUT_UNAVAILABLE'));
 });
 
 it('renews an expired remembered grant across Project restarts and revokes it independently', async () => {

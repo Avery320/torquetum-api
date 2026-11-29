@@ -4,7 +4,7 @@
 
 Torquetum 的本機 HTTP API 提供專案配對、狀態查詢和 Asterism 幾何交換。本儲存庫包含 V0.0 的 OpenAPI 契約、Geometry Collection 的 JSON Schema，以及 Torquetum 用來提供 API 的 Rust 與 TypeScript 實作。外部程式透過 HTTP 連線至執行中的 Torquetum 專案。 [OpenAPI 契約](contracts/openapi.yaml) · [Geometry Collection Schema](contracts/geometry-collection.schema.json) · [Grasshopper 外掛 Nuncius](https://github.com/Avery320/nuncius)
 
-外部程式將來源幾何轉成 Geometry Collection，並用配對取得的授權寫入 Asterism Input ID。Torquetum 驗證後暫存資料。按 **Read** 才會套用 Input，按 **Send** 才會發布 Output 供外部程式讀取。 [幾何格式](#幾何格式)
+外部程式將來源幾何轉成 Geometry Collection，再用配對取得的授權送到專案中的交換 ID。Torquetum 驗證後暫存資料，由接收端按 **Read** 取用。 [幾何格式](#幾何格式)
 
 ## API 一覽
 
@@ -12,16 +12,16 @@ Torquetum 的本機 HTTP API 提供專案配對、狀態查詢和 Asterism 幾�
 | --- | --- | --- |
 | `POST` | `/v0.0/pair` | 用一次性邀請或已記住的憑證取得專案的 `accessToken`。 |
 | `GET` | `/v0.0/project` | 查詢專案身分、讀寫權限、交換就緒狀態與傳輸上限。 |
-| `GET` | `/v0.0/asterism/ports` | 列出可交換資料的 Geometry Input 和 Geometry Output ID，以及各 Input 的 ETag。 |
 | `PUT` | `/v0.0/asterism/inputs/{id}` | 將整棵幾何資料樹送到指定 Input，等待 Asterism 按 Read。受理後回傳回執位置。 |
 | `GET` | `/v0.0/requests/{requestId}` | 使用原寫入授權，查詢回執為 `pending`、`committed` 或 `rejected`。 |
-| `GET` | `/v0.0/asterism/outputs/{id}` | 讀取指定 Output 最近一次按 Send 發布的幾何資料樹。 |
+| `GET` | `/v0.0/asterism/outputs/{id}` | 取得待收的 Collection 與其 ETag。 |
+| `DELETE` | `/v0.0/asterism/outputs/{id}` | 接管 Collection 後，用 `If-Match` 確認並清除該版。 |
 
 ## 快速開始
 
 在與用戶端相同的電腦上，啟動支援 V0.0 的 Torquetum Desktop 或本機 Web（由 `torquetum-server` 提供），並在 Studio 開啟專案。送入與讀取共用同一組配對授權，可依需要各自使用。
 
-- **只送入**時，在 Asterism 的 **Exchange** 新增 **Geometry Input**。 [送入幾何](#送入幾何)
+- **送入**時，先選定 ID，之後在 Asterism 用同 ID 的 **Geometry Input** 接收。 [送入幾何](#送入幾何)
 - **只讀取**時，在 **Exchange** 新增 **Geometry Output** 並接上要提供的幾何。 [讀取幾何](#讀取幾何)
 
 Input 和 Output 的 ID 可各自設定，支援英文字母、數字、連字號和底線，區分大小寫並在各自方向中保持唯一。
@@ -68,29 +68,20 @@ curl --noproxy '*' -sS "$tor_endpoint/v0.0/project" \
 
 ## 送入幾何
 
-在獨立專案的 Asterism 新增 **Geometry Input**，將 **ID** 設為 `source`。把 Collection 送到這個 ID，寫入完成後按 **Read**，才會更新圖面下游。
+在獨立專案中，把 Collection 送到 `source`。可以之後才在 Asterism 建立 **Geometry Input**、填入相同 ID 並按 **Read**。
 
-1. **取得 Input 版本。** 在節點清單的 `items` 找到 `direction` 為 `input`、`id` 為 `source` 的項目，取出 `etag`。使用 JSON 解碼後的字串，保留 ETag 本身的雙引號。
-
-   ```sh
-   curl --noproxy '*' -sS "$tor_endpoint/v0.0/asterism/ports" \
-     -H "Authorization: Bearer $tor_token"
-   ```
-
-2. **送出混合幾何。** 將範例 ETag 換成查到的實際值。每筆新寫入使用新的 UUID。下列命令把儲存庫內的 JSON 直接送到 `source` Input，替換它的整棵資料樹。範例包含點、直線、折線、平面、方體和網格。 [基本 Collection 樣本](fixtures/geometry-collection-basic.json)
+1. **送出混合幾何。** 每筆新寫入使用新的 UUID。 [基本 Collection 樣本](fixtures/geometry-collection-basic.json)
 
    ```sh
-   tor_etag='"input-v1"'
    tor_request_id=$(python3 -c 'from uuid import uuid4; print(uuid4())')
    curl --noproxy '*' -sS -i -X PUT "$tor_endpoint/v0.0/asterism/inputs/source" \
      -H "Authorization: Bearer $tor_token" \
      -H 'Content-Type: application/json' \
-     -H "If-Match: $tor_etag" \
      -H "X-Tor-Request-Id: $tor_request_id" \
      --data-binary @fixtures/geometry-collection-basic.json
    ```
 
-3. **確認寫入。** `202 Accepted` 表示已受理。將 `tor_receipt` 設為回應標頭 `Location` 的完整相對路徑，使用原本的授權查回執。`pending` 時依 `Retry-After` 所示秒數再查。`committed` 表示整份 Collection 已暫存，`result.etag` 是新版本。`rejected` 時查看 `result.error`，幾何驗證錯誤可能包含 `reason`、`path`、`itemIndex` 和 `field`。
+2. **確認寫入。** `202 Accepted` 表示已受理。將 `tor_receipt` 設為回應標頭 `Location` 的相對路徑，使用原授權查回執。`pending` 時依 `Retry-After` 再查。`committed` 表示整份 Collection 已暫存，`result.id` 是目的地。`rejected` 時查看 `result.error`。
 
    ```sh
    tor_receipt='/v0.0/requests/<requestId>'
@@ -98,9 +89,9 @@ curl --noproxy '*' -sS "$tor_endpoint/v0.0/project" \
      -H "Authorization: Bearer $tor_token"
    ```
 
-將樣本 JSON 換成自己產生的 Collection，並在請求路徑填入要寫入的 Input ID。寫入結果未明時，保留原本的授權、UUID、網址、標頭和 JSON 內容，只重跑 `PUT` 的 `curl` 命令。收到 `412 STALE_REVISION` 時，先重新查 Input 的 ETag，再確認是否要用新 UUID 重新寫入。
+結果未明時，以原授權和 UUID 查回執。查無回執時，用同一 UUID 和原本文重送。處理逾時會反映在回執的 `rejected` 結果中。
 
-同一 ID 只在整份 Collection 驗證並寫入成功後替換待讀資料。按 **Read** 前，下游仍使用上一次讀取的結果。更改 ID、刪除節點或關閉專案會清除對應的暫存。用 **Bake** 或 **Bake Geometry Tree** 將結果存成 Station 物件。
+同一方向與 ID 只暫存最近一次成功送出的一份資料。按 **Read** 後，Asterism 接管這份資料並清除暫存，圖面可繼續使用結果。關閉專案會清除未接收的資料。用 **Bake** 或 **Bake Geometry Tree** 將結果存成 Station 物件。
 
 ## 讀取幾何
 
@@ -111,11 +102,20 @@ curl --noproxy '*' -sS -i "$tor_endpoint/v0.0/asterism/outputs/result" \
   -H "Authorization: Bearer $tor_token"
 ```
 
-`409 OUTPUT_UNAVAILABLE` 表示該 Output 尚未成功送出。修改上游幾何後，再按一次 **Send** 才會更新可讀的快照。
+取得有效的 Collection 並交給接收端使用後，以回應標頭 `ETag` 確認收件。保留雙引號。成功回傳 `204`。如果已有新版，確認舊版會回傳 `412 STALE_REVISION`，新版仍可讀取。
+
+```sh
+tor_etag='"received-version"'
+curl --noproxy '*' -sS -i -X DELETE "$tor_endpoint/v0.0/asterism/outputs/result" \
+  -H "Authorization: Bearer $tor_token" \
+  -H "If-Match: $tor_etag"
+```
+
+`409 OUTPUT_UNAVAILABLE` 表示這個 ID 目前沒有待收資料。再按 **Send** 可用同一 ID 發送新版。
 
 ## 往返驗收
 
-在獨立測試專案，把 ID 為 `source` 的 **Geometry Input** 接到 ID 為 `result` 的 **Geometry Output**。執行下列 Python 範例並貼上新配對碼。每次寫入完成後，跟著提示在 Asterism 按 **Read → Send**，再回到終端機按 Enter 讀取。程式驗證同 ID 的兩次手動交換，以及重送和過期版本的處理。 [Python 範例](examples/python/asterism-exchange-smoke.py)
+在獨立測試專案，把 ID 為 `source` 的 **Geometry Input** 接到 ID 為 `result` 的 **Geometry Output**。執行下列 Python 範例並貼上新配對碼。每次寫入完成後，依提示在 Asterism 按 **Read → Send**，再回終端機按 Enter。範例驗證同 ID 更新、寫入重送和接收後清除。 [Python 範例](examples/python/asterism-exchange-smoke.py)
 
 ```sh
 python3 examples/python/asterism-exchange-smoke.py source result

@@ -5,7 +5,9 @@ export interface TorApiBootstrap {
   readonly maxBodyBytes: number;
 }
 
-const ROUTES = ['pair', 'project', 'asterism-ports', 'asterism-output', 'asterism-input', 'receipt'] as const;
+export const TOR_API_MAX_COLLECTION_BYTES = 32 * 1024 * 1024;
+
+const ROUTES = ['pair', 'project', 'asterism-output', 'asterism-input', 'asterism-acknowledgement', 'receipt'] as const;
 type TorApiRoute = typeof ROUTES[number];
 
 export interface TorApiRequest {
@@ -15,14 +17,14 @@ export interface TorApiRequest {
   readonly portId?: string | undefined;
   readonly requestId?: string | undefined;
   readonly ifMatch?: string | undefined;
-  readonly mediaType?: string | undefined;
   readonly bodySha256?: string | undefined;
   readonly credentialHash?: string | undefined;
 }
 
 export interface TorApiResponse {
   readonly status: number;
-  readonly body: unknown;
+  readonly body?: unknown;
+  readonly etag?: string;
   readonly retryAfterSeconds?: number;
 }
 
@@ -89,7 +91,7 @@ function readRequest(frame: ArrayBuffer, maxBodyBytes: number) {
     || frame.byteLength - bodyStart > maxBodyBytes) return null;
   const header = jsonObject(new Uint8Array(frame, 4, headerLength));
   if (!header) return null;
-  const { type, route, relayId, instanceId, bearer, portId, requestId, ifMatch, mediaType, bodySha256, credentialHash } = header;
+  const { type, route, relayId, instanceId, bearer, portId, requestId, ifMatch, bodySha256, credentialHash } = header;
   if (type !== 'request'
     || typeof relayId !== 'string' || !UUID.test(relayId)
     || typeof instanceId !== 'string' || !UUID.test(instanceId)
@@ -100,29 +102,29 @@ function readRequest(frame: ArrayBuffer, maxBodyBytes: number) {
     || (portId !== undefined && typeof portId !== 'string')
     || (requestId !== undefined && (typeof requestId !== 'string' || !UUID.test(requestId)))
     || (ifMatch !== undefined && typeof ifMatch !== 'string')
-    || (mediaType !== undefined && typeof mediaType !== 'string')
     || (bodySha256 !== undefined && (typeof bodySha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(bodySha256)))
     || (credentialHash !== undefined && (route !== 'pair' || typeof credentialHash !== 'string' || !/^[a-f0-9]{64}$/u.test(credentialHash)))) return null;
   const request: TorApiRequest = {
     route: route as TorApiRoute,
+    // Keep a view into the frame so input preparation can transfer the buffer to its worker.
     body: new Uint8Array(frame, bodyStart),
-    bearer, portId, requestId, ifMatch, mediaType, bodySha256, credentialHash,
+    bearer, portId, requestId, ifMatch, bodySha256, credentialHash,
   };
   return { instanceId, relayId, request };
 }
 
 function encodeResponse(relayId: string, response: TorApiResponse, maxBodyBytes: number): Uint8Array<ArrayBuffer> {
-  const { body, status, retryAfterSeconds } = response;
-  const text = JSON.stringify(body);
-  if (text === undefined || !Number.isInteger(status) || status < 200 || status > 599) {
+  const { body, status, etag, retryAfterSeconds } = response;
+  if (!Number.isInteger(status) || status < 200 || status > 599 || (status !== 204 && body === undefined)) {
     throw new Error('Invalid Tor API response.');
   }
-  const payload = text.length <= maxBodyBytes ? encoder.encode(text) : undefined;
-  const tooLarge = !payload || payload.byteLength > maxBodyBytes;
+  // Geometry reads reuse published UTF-8. Structured replies are encoded here.
+  const payload = status === 204 ? new Uint8Array() : body instanceof Uint8Array ? body : encoder.encode(JSON.stringify(body));
+  const tooLarge = payload.byteLength > maxBodyBytes;
   const bodyBytes = tooLarge ? RESPONSE_TOO_LARGE : payload;
   const header = encoder.encode(JSON.stringify({
-    type: 'response', relayId, status: tooLarge ? 413 : status, mediaType: 'application/json',
-    ...(tooLarge ? {} : { retryAfterSeconds }),
+    type: 'response', relayId, status: tooLarge ? 413 : status,
+    ...(tooLarge ? {} : { retryAfterSeconds, etag }),
   }));
   const frame = new Uint8Array(4 + header.byteLength + bodyBytes.byteLength);
   new DataView(frame.buffer).setUint32(0, header.byteLength);

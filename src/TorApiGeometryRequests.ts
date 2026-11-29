@@ -13,29 +13,21 @@ export class GeometryAccessError extends Error {
   }
 }
 
-export interface GeometryWriteIntent {
-  readonly portId: string;
-  readonly ifMatch: string;
-  readonly collection: unknown;
-}
-
-interface CommittedInput {
-  readonly id: string;
+/** The bytes and strong ETag of one published output revision. */
+export interface GeometryDelivery {
+  readonly body: Uint8Array;
   readonly etag: string;
 }
 
 export interface TorApiGeometryExchange<Prepared> {
-  list(): unknown;
-  read(portId: string): unknown;
-  checkWrite(portId: string, ifMatch: string): void;
-  /** Decode and validate the tree before staging it for an Asterism Read. */
-  prepare(intent: GeometryWriteIntent, signal: AbortSignal): Promise<Prepared>;
-  /** Recheck the Input revision and replace the staged tree synchronously. */
-  commit(intent: GeometryWriteIntent, prepared: Prepared): CommittedInput;
+  read(id: string): GeometryDelivery | undefined;
+  acknowledge(id: string, etag: string): void;
+  prepare(body: Uint8Array, signal: AbortSignal): Promise<Prepared>;
+  stage(id: string, prepared: Prepared, byteLength: number): void;
 }
 
 type ErrorDetail = GeometryDiagnostic & { code: string; message: string; requestId?: string };
-type ReceiptResult = ({ httpStatus: 200 } & CommittedInput)
+type ReceiptResult = { httpStatus: 200; id: string }
   | { httpStatus: number; error: ErrorDetail };
 
 interface Receipt {
@@ -52,7 +44,7 @@ interface CollectionAccess {
 type AccessGeometry<Prepared> = (mode: 'read' | 'write') => TorApiGeometryExchange<Prepared>;
 
 const MAX_REQUESTS_PER_GRANT = 512;
-const decoder = new TextDecoder('utf-8', { fatal: true });
+const WRITE_TIMEOUT_MS = 60_000;
 
 function requireReceipt(receipt: Receipt | undefined): Receipt {
   if (!receipt) throw new GeometryAccessError(404, 'REQUEST_UNKNOWN', 'There is no receipt for this request.');
@@ -80,10 +72,19 @@ export class TorApiGeometryRequests<Prepared> {
     { receipts, abort: { signal } }: CollectionAccess,
   ): TorApiResponse {
     try {
-      if (request.route === 'asterism-ports') return { status: 200, body: access('read').list() };
-      if (request.route === 'asterism-output' && request.portId) {
-        if (request.requestId) throw new GeometryAccessError(400, 'INVALID_REQUEST', 'Output reads use the Output ID.');
-        return { status: 200, body: access('read').read(request.portId) };
+      const { portId, ifMatch, body, bodySha256 } = request;
+      if (request.route === 'asterism-output' || request.route === 'asterism-acknowledgement') {
+        if (!portId || request.requestId) throw new GeometryAccessError(400, 'INVALID_REQUEST', 'An exchange ID is required.');
+        const geometry = access('read');
+        if (request.route === 'asterism-acknowledgement') {
+          // A read grant can acknowledge a specific published revision.
+          if (!ifMatch) throw new GeometryAccessError(428, 'PRECONDITION_REQUIRED', 'Provide the delivery ETag.');
+          geometry.acknowledge(portId, ifMatch);
+          return { status: 204 };
+        }
+        const delivery = geometry.read(portId);
+        if (!delivery) throw new GeometryAccessError(409, 'OUTPUT_UNAVAILABLE', 'There is no pending geometry for this ID.');
+        return { status: 200, ...delivery };
       }
       const id = request.requestId;
       if (!id) throw new GeometryAccessError(400, 'INVALID_REQUEST', 'A request ID is required.');
@@ -93,13 +94,12 @@ export class TorApiGeometryRequests<Prepared> {
         return { status: 200, body: { requestId: id, state, result },
           ...(!result ? { retryAfterSeconds: 1 } : {}) };
       }
-      const { portId, ifMatch, mediaType, bodySha256 } = request;
-      if (request.route !== 'asterism-input' || !portId || !ifMatch || !bodySha256) {
-        throw new GeometryAccessError(400, 'INVALID_REQUEST', 'An Asterism input and its current version are required.');
+      if (request.route !== 'asterism-input' || !portId || !bodySha256) {
+        throw new GeometryAccessError(400, 'INVALID_REQUEST', 'An exchange ID and a Collection are required.');
       }
-      const fingerprint = JSON.stringify([portId, ifMatch, mediaType, bodySha256]);
+      // Keep enough information to recognize retries after the original body has been released.
+      const fingerprint = `${portId}:${bodySha256}`;
       const accepted = { status: 202, body: { requestId: id }, retryAfterSeconds: 1 };
-      // Reuse the receipt before checking the revision, which a successful first write may have changed.
       const previous = receipts.get(id);
       if (previous) {
         if (previous.fingerprint !== fingerprint) {
@@ -115,21 +115,29 @@ export class TorApiGeometryRequests<Prepared> {
       if (receipts.size >= MAX_REQUESTS_PER_GRANT) {
         throw new GeometryAccessError(429, 'PAIRING_LIMIT', 'This pairing has reached its receipt limit.');
       }
-      geometry.checkWrite(portId, ifMatch);
-      const intent = { portId, ifMatch, collection: this.parseCollection(request.body) };
       const receipt: Receipt = { fingerprint };
       receipts.set(id, receipt);
       this.busy = true;
+      const deadline = AbortSignal.timeout(WRITE_TIMEOUT_MS);
+      const operation = AbortSignal.any([signal, deadline]);
+      // Preparation may transfer the body buffer to the worker and detach this view.
+      const byteLength = body.byteLength;
       void (async () => {
         try {
-          const prepared = await geometry.prepare(intent, signal);
-          // Recheck the grant after decoding. The adapter checks the revision again at commit.
-          signal.throwIfAborted();
-          receipt.result = { httpStatus: 200, ...access('write').commit(intent, prepared) };
+          // Let the bridge send the acceptance before processing the payload.
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          operation.throwIfAborted();
+          const prepared = await geometry.prepare(body, operation);
+          operation.throwIfAborted();
+          // Preparation can outlast the write grant or a change in Project access.
+          access('write').stage(portId, prepared, byteLength);
+          receipt.result = { httpStatus: 200, id: portId };
         } catch (cause) {
-          const failure = geometryError(cause, id);
+          const failure = geometryError(deadline.aborted
+            ? new GeometryAccessError(504, 'TRANSFER_TIMEOUT', 'Processing the collection timed out.') : cause, id);
           receipt.result = { httpStatus: failure.status, error: failure.body.error };
         } finally {
+          // Hold admission until preparation and any in-flight native work have settled.
           this.busy = false;
         }
       })();
@@ -137,10 +145,5 @@ export class TorApiGeometryRequests<Prepared> {
     } catch (cause) {
       return geometryError(cause, request.requestId);
     }
-  }
-
-  private parseCollection(body: Uint8Array): unknown {
-    try { return JSON.parse(decoder.decode(body)); }
-    catch { throw new GeometryAccessError(400, 'INVALID_REQUEST', 'Send a valid JSON geometry collection.'); }
   }
 }

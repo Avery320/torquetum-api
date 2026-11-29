@@ -78,54 +78,18 @@ paths:
               schema: { $ref: "#/components/schemas/Project" }
         "401": { $ref: "#/components/responses/Error", description: Pairing required }
         default: { $ref: "#/components/responses/Error" }
-  /v0.0/asterism/ports:
-    get:
-      operationId: listExchangeNodes
-      summary: List addressable Asterism inputs and outputs
-      description: Select an exchange node by its configured ID and direction. For a write, use the selected Input's etag as the If-Match header, including the double quotes.
-      responses:
-        "200":
-          description: Exchange node IDs and current Input revisions
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [items]
-                properties:
-                  items:
-                    type: array
-                    items:
-                      oneOf:
-                        - type: object
-                          required: [id, direction, etag]
-                          properties:
-                            id: { $ref: "#/components/schemas/NodeId" }
-                            direction: { const: input }
-                            etag: { $ref: "#/components/schemas/StrongTag" }
-                        - type: object
-                          required: [id, direction]
-                          properties:
-                            id: { $ref: "#/components/schemas/NodeId" }
-                            direction: { const: output }
-        "409": { $ref: "#/components/responses/Error", description: Graph unavailable or Project busy }
-        default: { $ref: "#/components/responses/Error" }
   /v0.0/asterism/inputs/{id}:
     put:
       operationId: writeGeometry
-      summary: Replace the geometry tree at an Input
-      description: A committed write stages the full tree for the Input. Press Read in Asterism to apply it. A 202 response admits the write for processing. Query its Location using the original grant to confirm that it committed.
+      summary: Stage a Collection for Asterism
+      description: A committed write replaces the pending Collection for the Project and ID. The matching Geometry Input can be created later. Press Read to adopt the pending Collection and clear it from exchange storage. Query the Location of an accepted write using its original grant.
       parameters:
-        - $ref: "#/components/parameters/NodeId"
+        - $ref: "#/components/parameters/ExchangeId"
         - name: X-Tor-Request-Id
           in: header
           required: true
           description: A new UUID for each new write. To retry the same write, reuse its grant, UUID, path, headers, and body bytes.
           schema: { type: string, format: uuid }
-        - name: If-Match
-          in: header
-          required: true
-          description: The current ETag of the target Geometry Input, including the double quotes.
-          schema: { $ref: "#/components/schemas/StrongTag" }
       requestBody:
         required: true
         description: A Geometry Collection with at least one geometry item. A branch can contain multiple geometry types.
@@ -155,15 +119,12 @@ paths:
                 properties:
                   requestId: { type: string, format: uuid }
         "403": { $ref: "#/components/responses/Error", description: Read-only grant or Project }
-        "404": { $ref: "#/components/responses/Error", description: Input unavailable }
-        "412": { $ref: "#/components/responses/Error", description: Stale Input revision }
-        "428": { $ref: "#/components/responses/Error", description: Input revision required }
         default: { $ref: "#/components/responses/Error" }
   /v0.0/requests/{requestId}:
     get:
       operationId: getWriteReceipt
       summary: Check an admitted write using its original grant
-      description: Follow Retry-After while the receipt is pending. A committed receipt includes the updated Input ETag. A rejected receipt includes its error under result.error.
+      description: Follow Retry-After while the receipt is pending. A committed receipt identifies the destination ID. A rejected receipt includes its error under result.error.
       parameters:
         - name: requestId
           in: path
@@ -182,18 +143,36 @@ paths:
   /v0.0/asterism/outputs/{id}:
     get:
       operationId: readGeometry
-      summary: Read the last Collection sent from an Asterism Output
-      description: Press Send on the Geometry Output in Asterism to publish a snapshot. Reads use its ID and can retrieve the same published snapshot until Send replaces it.
+      summary: Read a pending Collection published from Asterism
+      description: Press Send on a Geometry Output to publish a Collection by ID. GET returns the pending revision and its strong ETag. Acknowledge it only after adopting the Collection locally.
       parameters:
-        - $ref: "#/components/parameters/NodeId"
+        - $ref: "#/components/parameters/ExchangeId"
       responses:
         "200":
-          description: Published geometry tree
+          description: Pending geometry tree
+          headers:
+            ETag:
+              description: Strong revision tag to use when acknowledging this delivery.
+              schema: { $ref: "#/components/schemas/StrongTag" }
           content:
             application/json:
               schema: { $ref: "./geometry-collection.schema.json" }
-        "404": { $ref: "#/components/responses/Error", description: Output unavailable }
-        "409": { $ref: "#/components/responses/Error", description: No snapshot has been sent from this Output }
+        "409": { $ref: "#/components/responses/Error", description: No pending Collection for this ID }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: acknowledgeGeometry
+      summary: Release a Collection after adopting it locally
+      description: An acknowledgement releases only the revision named by If-Match. It uses the same grant and ID as the read. A newer revision is left available for a later Read.
+      parameters:
+        - $ref: "#/components/parameters/ExchangeId"
+        - name: If-Match
+          in: header
+          required: true
+          schema: { $ref: "#/components/schemas/StrongTag" }
+      responses:
+        "204": { description: Delivery released or already absent }
+        "412": { $ref: "#/components/responses/Error", description: Another revision is pending }
+        "428": { $ref: "#/components/responses/Error", description: Delivery ETag required }
         default: { $ref: "#/components/responses/Error" }
 components:
   securitySchemes:
@@ -201,11 +180,11 @@ components:
       type: http
       scheme: bearer
   parameters:
-    NodeId:
+    ExchangeId:
       name: id
       in: path
       required: true
-      schema: { $ref: "#/components/schemas/NodeId" }
+      schema: { $ref: "#/components/schemas/ExchangeId" }
   headers:
     RetryAfter:
       description: Seconds until the next receipt check or retry.
@@ -223,10 +202,10 @@ components:
             properties:
               error: { $ref: "#/components/schemas/ErrorDetail" }
   schemas:
-    NodeId:
+    ExchangeId:
       type: string
       pattern: "^[A-Za-z0-9_-]+$"
-      description: The configured case-sensitive ID of a Geometry Input or Geometry Output, unique within its direction.
+      description: Case-sensitive Project exchange ID scoped to the delivery direction.
     StrongTag:
       type: string
       pattern: '^"[!#-~]*"$'
@@ -273,11 +252,10 @@ components:
             state: { const: committed }
             result:
               type: object
-              required: [httpStatus, id, etag]
+              required: [httpStatus, id]
               properties:
                 httpStatus: { const: 200 }
-                id: { $ref: "#/components/schemas/NodeId" }
-                etag: { $ref: "#/components/schemas/StrongTag" }
+                id: { $ref: "#/components/schemas/ExchangeId" }
         - required: [result]
           properties:
             state: { const: rejected }

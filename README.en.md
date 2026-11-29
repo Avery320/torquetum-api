@@ -4,7 +4,7 @@
 
 The local HTTP API provides Project pairing, status queries, and Asterism geometry exchange. This repository contains the OpenAPI V0.0 contract, the Geometry Collection JSON Schema, and the Rust and TypeScript code that Torquetum uses to serve the API. External applications connect to a running Torquetum Project over HTTP. [OpenAPI contract](contracts/openapi.yaml) · [Geometry Collection Schema](contracts/geometry-collection.schema.json) · [Nuncius for Grasshopper](https://github.com/Avery320/nuncius)
 
-Convert source geometry to a Geometry Collection and use the pairing grant to write to an Asterism Input ID. Torquetum validates and stages the collection. Press **Read** to apply the Input and **Send** to publish the Output for external clients. [Geometry format](#geometry)
+Convert source geometry to a Geometry Collection and use the pairing grant to send it to an exchange ID in the Project. Torquetum validates and stages the Collection until the receiver presses **Read**. [Geometry format](#geometry)
 
 ## API overview
 
@@ -12,16 +12,16 @@ Convert source geometry to a Geometry Collection and use the pairing grant to wr
 | --- | --- | --- |
 | `POST` | `/v0.0/pair` | Exchange a one-use invitation or remembered credential for a Project `accessToken`. |
 | `GET` | `/v0.0/project` | Get the Project identity, read and write permissions, exchange readiness, and transfer limits. |
-| `GET` | `/v0.0/asterism/ports` | List addressable Geometry Input and Geometry Output IDs and the ETag of each Input. |
 | `PUT` | `/v0.0/asterism/inputs/{id}` | Stage a full geometry tree for the Input to apply when the user presses Read. An accepted write includes the receipt location. |
 | `GET` | `/v0.0/requests/{requestId}` | Use the original write grant to check whether the receipt is `pending`, `committed`, or `rejected`. |
-| `GET` | `/v0.0/asterism/outputs/{id}` | Read the geometry tree most recently published using Send on the Output. |
+| `GET` | `/v0.0/asterism/outputs/{id}` | Get the pending Collection and its ETag. |
+| `DELETE` | `/v0.0/asterism/outputs/{id}` | Acknowledge the adopted revision using `If-Match`. |
 
 ## Quick start
 
 Run Torquetum Desktop or local Web served by `torquetum-server` on the same computer as the client, and open the Project in Studio. Use a version that supports Torquetum API V0.0. Sending and reading share one pairing grant and can be used independently.
 
-- **To send only**, add a **Geometry Input** from **Exchange** in Asterism. [Send geometry](#send-geometry)
+- **To send**, choose an ID. A **Geometry Input** in Asterism can receive it later. [Send geometry](#send-geometry)
 - **To read only**, add a **Geometry Output** from **Exchange** and connect the geometry to it. [Read geometry](#read-geometry)
 
 Input and Output IDs can be set independently. They accept ASCII letters, digits, hyphens, and underscores and are case-sensitive and unique within each direction.
@@ -66,29 +66,20 @@ After reopening the Project in that Studio, read the live instance record in `~/
 
 ## Send geometry
 
-In a standalone Project, add a **Geometry Input** in Asterism and set its **ID** to `source`. Send a Collection to that ID. After the write commits, press **Read** to apply it to the graph.
+Send a Collection to `source` in a standalone Project. After the write commits, add a **Geometry Input** with that ID and press **Read** to apply it to the graph.
 
-1. **Get the Input revision.** Find the item with `direction` equal to `input` and `id` equal to `source` in the node list. Use its decoded `etag` string, including the surrounding double quotes.
-
-   ```sh
-   curl --noproxy '*' -sS "$tor_endpoint/v0.0/asterism/ports" \
-     -H "Authorization: Bearer $tor_token"
-   ```
-
-2. **Send mixed geometry.** Set the ETag you just looked up. Use a new UUID for each new write. The command sends the JSON sample directly to the `source` Input and replaces its full tree. The sample contains a point, a line, a polyline, a plane, a box, and a mesh. [Basic collection sample](fixtures/geometry-collection-basic.json)
+1. **Send mixed geometry.** Use a new UUID for each new write. [Basic collection sample](fixtures/geometry-collection-basic.json)
 
    ```sh
-   tor_etag='"input-v1"'
    tor_request_id=$(python3 -c 'from uuid import uuid4; print(uuid4())')
    curl --noproxy '*' -sS -i -X PUT "$tor_endpoint/v0.0/asterism/inputs/source" \
      -H "Authorization: Bearer $tor_token" \
      -H 'Content-Type: application/json' \
-     -H "If-Match: $tor_etag" \
      -H "X-Tor-Request-Id: $tor_request_id" \
      --data-binary @fixtures/geometry-collection-basic.json
    ```
 
-3. **Check the write.** `202 Accepted` means the write was accepted for processing. Set `tor_receipt` to the full relative path from the response's `Location` header and check the receipt using the original grant. For `pending`, wait the number of seconds in `Retry-After` and check again. A `committed` receipt means the full Collection is staged, and `result.etag` gives its new revision. For `rejected`, inspect `result.error`. Geometry validation errors can include `reason`, `path`, `itemIndex`, and `field`.
+2. **Check the write.** `202 Accepted` means the write was accepted for processing. Query the relative `Location` using the original grant. Wait for `Retry-After` while the receipt is `pending`. A `committed` receipt means the full Collection is pending at `result.id`. Inspect `result.error` for `rejected`.
 
    ```sh
    tor_receipt='/v0.0/requests/<requestId>'
@@ -96,9 +87,9 @@ In a standalone Project, add a **Geometry Input** in Asterism and set its **ID**
      -H "Authorization: Bearer $tor_token"
    ```
 
-Replace the sample JSON with your own Collection and put the target Input ID in the request path. If a write's outcome is unknown, keep the original grant, UUID, URL, headers, and JSON bytes, then rerun just the `PUT` command. For `412 STALE_REVISION`, fetch the current Input ETag and decide whether to submit a new write with a new UUID.
+When a write's outcome is unknown, check its receipt using the original grant and UUID. If the receipt does not exist, retry with the same UUID and body bytes. A processing timeout appears as a rejected receipt.
 
-A write replaces the staged tree for the same ID only after the full Collection passes validation and commits. The graph keeps using the last tree it read until the next **Read**. Changing a node ID, deleting the node, or closing the Project clears its exchange data. Use **Bake** or **Bake Geometry Tree** to create Station objects.
+Each direction and ID holds the latest successful delivery. **Read** transfers it to the graph and releases the pending copy. Closing the Project clears pending deliveries. Use **Bake** or **Bake Geometry Tree** to create Station objects.
 
 ## Read geometry
 
@@ -109,11 +100,20 @@ curl --noproxy '*' -sS -i "$tor_endpoint/v0.0/asterism/outputs/result" \
   -H "Authorization: Bearer $tor_token"
 ```
 
-`409 OUTPUT_UNAVAILABLE` means this Output has no published snapshot. After changing the upstream geometry, press **Send** again to publish the new snapshot.
+After validating and adopting the Collection, acknowledge the response's `ETag` with its double quotes. A successful acknowledgement returns `204`. When a newer delivery has replaced this revision, acknowledgement returns `412 STALE_REVISION` and leaves the newer delivery available.
+
+```sh
+tor_etag='"received-version"'
+curl --noproxy '*' -sS -i -X DELETE "$tor_endpoint/v0.0/asterism/outputs/result" \
+  -H "Authorization: Bearer $tor_token" \
+  -H "If-Match: $tor_etag"
+```
+
+`409 OUTPUT_UNAVAILABLE` means this ID has no pending Collection. Press **Send** again to publish a new delivery under the same ID.
 
 ## Verify a round trip
 
-In a standalone test Project, connect the **Geometry Input** with ID `source` to the **Geometry Output** with ID `result`. Run this Python example and paste a fresh pairing code. At each prompt, press **Read** and then **Send** in Asterism, then press Enter to read the result. The script verifies two manual exchanges using the same IDs, write retries, and stale-version handling. [Python example](examples/python/asterism-exchange-smoke.py)
+In a standalone test Project, connect the **Geometry Input** with ID `source` to the **Geometry Output** with ID `result`. Run this Python example and paste a fresh pairing code. At each prompt, press **Read** and then **Send** in Asterism, then press Enter to read the result. The script verifies two manual exchanges using the same IDs, write retries, and release after acknowledgement. [Python example](examples/python/asterism-exchange-smoke.py)
 
 ```sh
 python3 examples/python/asterism-exchange-smoke.py source result

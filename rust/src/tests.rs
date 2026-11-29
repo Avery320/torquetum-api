@@ -147,7 +147,7 @@ async fn relay(studio: &mut Studio) -> (Value, Vec<u8>) {
 async fn respond(studio: &mut Studio, relay_id: &Value, status: u16, body: &[u8]) {
     respond_with(
         studio,
-        json!({"type":"response", "relayId":relay_id, "status":status, "mediaType":"application/json"}),
+        json!({"type":"response", "relayId":relay_id, "status":status}),
         body,
     )
     .await;
@@ -464,22 +464,15 @@ async fn generates_write_receipts_and_reads_outputs_by_id() {
         body.len()
     );
     let input = "PUT /v0.0/asterism/inputs/fixture";
-    let missing_tag = send_http(&host, input, authority(&host), &body_headers, body).await;
-    assert_eq!(
-        finish_http(missing_tag).await.0,
-        StatusCode::PRECONDITION_REQUIRED
-    );
-
-    let headers = format!("{body_headers}If-Match: \"r-1\"\r\n");
     let location = format!("/v0.0/requests/{request_id}");
     let location_header = format!("location: {location}");
     let accepted = json!({ "requestId": request_id }).to_string();
     for _ in 0..2 {
-        let client = send_http(&host, input, authority(&host), &headers, body).await;
+        let client = send_http(&host, input, authority(&host), &body_headers, body).await;
         let (request, forwarded) = relay(&mut studio).await;
         assert_eq!(request["portId"], "fixture");
         assert_eq!(request["requestId"], json!(request_id));
-        assert_eq!(request["ifMatch"], "\"r-1\"");
+        assert!(request.get("ifMatch").is_none());
         assert_eq!(forwarded, body);
         respond(&mut studio, &request["relayId"], 202, accepted.as_bytes()).await;
         let (status, headers, received) = finish_http(client).await;
@@ -510,8 +503,32 @@ async fn generates_write_receipts_and_reads_outputs_by_id() {
     let (request, _) = relay(&mut studio).await;
     assert_eq!(request["route"], "asterism-output");
     assert!(request.get("requestId").is_none());
-    respond(&mut studio, &request["relayId"], 200, b"{}").await;
-    assert_eq!(finish_http(client).await.0, StatusCode::OK);
+    respond_with(
+        &mut studio,
+        json!({
+            "type": "response", "relayId": request["relayId"], "status": 200, "etag": "\"r-1\"",
+        }),
+        b"{}",
+    )
+    .await;
+    let (status, headers, _) = finish_http(client).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers.lines().any(|line| line == "etag: \"r-1\""));
+
+    let ack = "DELETE /v0.0/asterism/outputs/fixture";
+    let missing_tag = send_http(&host, ack, authority(&host), &bearer, b"").await;
+    assert_eq!(
+        finish_http(missing_tag).await.0,
+        StatusCode::PRECONDITION_REQUIRED
+    );
+    let headers = format!("{bearer}If-Match: \"r-1\"\r\n");
+    let client = send_http(&host, ack, authority(&host), &headers, b"").await;
+    let (request, body) = relay(&mut studio).await;
+    assert_eq!(request["route"], "asterism-acknowledgement");
+    assert_eq!(request["ifMatch"], "\"r-1\"");
+    assert!(body.is_empty());
+    respond(&mut studio, &request["relayId"], 204, b"").await;
+    assert_eq!(finish_http(client).await.0, StatusCode::NO_CONTENT);
 }
 
 #[tokio::test]

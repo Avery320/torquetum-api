@@ -75,14 +75,6 @@ def smoke(input_selector, output_selector):
             require(response.status == expected, f"{method} returned HTTP {response.status}{detail}.")
             return data, response.headers
 
-    def ports():
-        return request("GET", "/asterism/ports")[0]["items"]
-
-    def select(items, direction, selector):
-        matching = [p for p in items if p["direction"] == direction and p["id"] == selector]
-        require(len(matching) == 1, f"Check the ID of the enabled Asterism {direction}.")
-        return matching[0]
-
     def read_receipt(path):
         reply, _ = request("GET", path)
         return None if reply["state"] == "pending" else reply
@@ -95,18 +87,13 @@ def smoke(input_selector, output_selector):
         project, _ = request("GET", "/project")
         require(all(project[key] == grant[key] for key in ("projectId", "instanceId")), "The paired Project changed.")
         require(project["canWrite"], "A read/write pairing for a standalone project is required.")
-        items = ports()
-        source = select(items, "input", input_selector)
-        target = select(items, "output", output_selector)
-        input_path = "/asterism/inputs/" + quote(source["id"], safe="")
-        output_path = "/asterism/outputs/" + quote(target["id"], safe="")
-        etag = source["etag"]
-        previous = None
+        input_path = "/asterism/inputs/" + quote(input_selector, safe="")
+        output_path = "/asterism/outputs/" + quote(output_selector, safe="")
 
         for x in (1, 1.493):
             request_id = str(uuid4())
             tree = geometry(x)
-            headers = {"If-Match": etag, REQUEST_ID: request_id}
+            headers = {REQUEST_ID: request_id}
             path = f"/requests/{request_id}"
             location = API_PREFIX + path
             _, reply_headers = request("PUT", input_path, body=tree, headers=headers, expected=202)
@@ -114,21 +101,16 @@ def smoke(input_selector, output_selector):
             receipt = until_ready(lambda: read_receipt(path), "Input receipt stayed pending.")
             require(receipt["state"] == "committed", "The input write was rejected after admission.")
             result = receipt["result"]
-            require(result["httpStatus"] == 200 and result["id"] == source["id"], "Write targeted the wrong input.")
-            require(result["etag"] != etag, "A committed input replacement must change its revision.")
-            etag = result["etag"]
-            require(select(ports(), "input", source["id"])["etag"] == etag, "Discovery returned a stale input revision.")
-            if previous is not None:
-                require(request("GET", output_path)[0] == previous, "Staging an Input changed the published Output.")
+            require(result["httpStatus"] == 200 and result["id"] == input_selector, "Write targeted the wrong input.")
 
             input("In Asterism, press Read on the Input and Send on the Output, then press Enter. ")
-            output, _ = request("GET", output_path)
+            output, delivery = request("GET", output_path)
             require(output == tree, "The published Output differs from the staged Input.")
             _, reply_headers = request("PUT", input_path, body=tree, headers=headers, expected=202)
             require(reply_headers.get("Location") == location and read_receipt(path) == receipt, "Retry did not reuse the original receipt.")
-            stale, _ = request("PUT", input_path, body=tree, headers={**headers, REQUEST_ID: str(uuid4())}, expected=412)
-            require(stale["error"]["code"] == "STALE_REVISION", "A stale write was not rejected.")
-            previous = output
+            request("DELETE", output_path, headers={"If-Match": delivery["ETag"]}, expected=204)
+            missing, _ = request("GET", output_path, expected=409)
+            require(missing["error"]["code"] == "OUTPUT_UNAVAILABLE", "The acknowledged Output was retained.")
 
 
 def main():

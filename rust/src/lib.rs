@@ -103,7 +103,6 @@ impl TorApiHost {
         for (path, method, route) in [
             ("/pair", MethodFilter::POST, Route::Pair),
             ("/project", MethodFilter::GET, Route::Project),
-            ("/asterism/ports", MethodFilter::GET, Route::AsterismPorts),
             (
                 "/asterism/outputs/{id}",
                 MethodFilter::GET,
@@ -113,6 +112,11 @@ impl TorApiHost {
                 "/asterism/inputs/{id}",
                 MethodFilter::PUT,
                 Route::AsterismInput,
+            ),
+            (
+                "/asterism/outputs/{id}",
+                MethodFilter::DELETE,
+                Route::AsterismAcknowledgement,
             ),
             (
                 &format!("{RECEIPTS_PATH}/{{request_id}}"),
@@ -228,7 +232,8 @@ struct Pending {
     response: oneshot::Sender<Response>,
 }
 
-/// Releases the pending entry when the waiting HTTP relay completes, times out, or is canceled.
+/// Releases the pending entry when the HTTP relay completes, times out, or is canceled.
+/// The Project owns the admitted write and its receipt independently of this wait.
 struct PendingLease<'a> {
     state: &'a HostState,
     relay_id: Uuid,
@@ -465,9 +470,9 @@ async fn send(socket: &mut WebSocket, message: Message) -> bool {
 enum Route {
     Pair,
     Project,
-    AsterismPorts,
     AsterismOutput,
     AsterismInput,
+    AsterismAcknowledgement,
     Receipt,
 }
 
@@ -482,7 +487,7 @@ impl Route {
 
     fn response_limit(self) -> usize {
         match self {
-            Self::AsterismPorts | Self::AsterismOutput => COLLECTION_BYTES,
+            Self::AsterismOutput => COLLECTION_BYTES,
             _ => SMALL_RESPONSE_BYTES,
         }
     }
@@ -503,8 +508,6 @@ struct RequestHeader<'a> {
     route: Route,
     #[serde(skip_serializing_if = "Option::is_none")]
     bearer: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    media_type: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     port_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -550,6 +553,15 @@ async fn relay(
     let is_pair = route == Route::Pair;
     let is_input = route == Route::AsterismInput;
     let has_body = is_pair || is_input;
+    let port_id = target.as_deref().filter(|_| route != Route::Receipt);
+    if port_id.is_some_and(|id| {
+        id.is_empty()
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    }) {
+        return Err(TransportError::InvalidRequest);
+    }
     let bearer = if is_pair {
         None
     } else {
@@ -570,7 +582,8 @@ async fn relay(
         Route::AsterismInput => Some(parse_request_id(single_header(headers, REQUEST_ID))?),
         _ => None,
     };
-    let if_match = if is_input {
+    // The acknowledgement names the exact output revision the client has adopted.
+    let if_match = if route == Route::AsterismAcknowledgement {
         if !headers.contains_key(header::IF_MATCH) {
             return Err(TransportError::PreconditionRequired);
         }
@@ -619,7 +632,7 @@ async fn relay(
     let instance_id = instance_id.ok_or_else(|| route.unauthorized())?;
     // Replay checks compare the original body bytes, including JSON formatting.
     let body_sha256 = is_input.then(|| format!("{:x}", Sha256::digest(&body)));
-    let port_id = target.as_deref().filter(|_| route != Route::Receipt);
+    // Each HTTP exchange has its own relay ID. A retried write keeps its client request ID.
     let relay_id = Uuid::new_v4();
     let header = RequestHeader {
         kind: "request",
@@ -627,7 +640,6 @@ async fn relay(
         instance_id,
         route,
         bearer,
-        media_type,
         port_id,
         request_id,
         if_match,
@@ -734,8 +746,8 @@ enum Reply {
     Response {
         relay_id: Uuid,
         status: u16,
-        media_type: Option<String>,
         retry_after_seconds: Option<u32>,
+        etag: Option<String>,
     },
 }
 
@@ -753,8 +765,8 @@ fn receive_response(state: &HostState, owner: Uuid, frame: Bytes) {
     let Ok(Reply::Response {
         relay_id,
         status,
-        media_type,
         retry_after_seconds,
+        etag,
     }) = serde_json::from_slice(&frame[4..4 + length])
     else {
         return;
@@ -773,6 +785,16 @@ fn receive_response(state: &HostState, owner: Uuid, frame: Bytes) {
     if pending.owner != owner || frame.len() - 4 - length > pending.route.response_limit() {
         return;
     }
+    // Successful reads must supply the strong ETag that a later acknowledgement will use.
+    let delivers_geometry = pending.route == Route::AsterismOutput && status == StatusCode::OK;
+    if delivers_geometry != etag.is_some() || etag.as_deref().is_some_and(|tag| !strong_etag(tag)) {
+        return;
+    }
+    if status == StatusCode::NO_CONTENT
+        && (pending.route != Route::AsterismAcknowledgement || frame.len() != 4 + length)
+    {
+        return;
+    }
     // Build the relative receipt URL from the admitted write's request ID at the HTTP host.
     let location = match (status, pending.route, pending.request_id) {
         (StatusCode::ACCEPTED, Route::AsterismInput, Some(id)) => {
@@ -781,17 +803,17 @@ fn receive_response(state: &HostState, owner: Uuid, frame: Bytes) {
         (StatusCode::ACCEPTED, _, _) => return,
         _ => None,
     };
-    if media_type
-        .as_deref()
-        .is_some_and(|value| !json_media_type(value))
-    {
-        return;
-    }
-
     let mut response = (status, frame.slice(4 + length..)).into_response();
     let headers = response.headers_mut();
+    // The bridge sends JSON bytes, except when an acknowledgement has no response body.
+    if status != StatusCode::NO_CONTENT {
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+    }
     for (name, value) in [
-        (header::CONTENT_TYPE, media_type),
+        (header::ETAG, etag),
         (header::LOCATION, location),
         (
             header::RETRY_AFTER,
@@ -852,7 +874,7 @@ impl IntoResponse for TransportError {
             Self::PreconditionRequired => (
                 StatusCode::PRECONDITION_REQUIRED,
                 "PRECONDITION_REQUIRED",
-                "Provide the input port's strong If-Match tag.",
+                "Provide the delivery's strong If-Match tag.",
             ),
             Self::TooLarge => (
                 StatusCode::PAYLOAD_TOO_LARGE,
