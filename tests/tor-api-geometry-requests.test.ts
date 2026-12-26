@@ -195,8 +195,12 @@ it('renews an expired remembered grant across Project restarts and revokes it in
     expect(original).toMatch(/^[\w-]{64}$/u);
     const [record] = app.session.settings().grants;
     expect(record).toBeDefined();
+    vi.setSystemTime(Date.now() + 60_000);
+    expect(await app.get({ route: 'project' }, original)).toMatchObject({ status: 200 });
+    const lastUsedAt = Date.now();
     vi.setSystemTime(Date.now() + 8 * 60 * 60_000);
     expect(await app.get({ route: 'project' }, original)).toMatchObject(error(401, 'PAIRING_REQUIRED'));
+    expect(JSON.parse([...entries.values()][0]!)).toMatchObject({ lastUsedAt });
     app.session.dispose();
 
     const otherProject = await setup(storage, 'another-project');
@@ -208,6 +212,7 @@ it('renews an expired remembered grant across Project restarts and revokes it in
     expect(renewed).toMatchObject({ status: 200, body: {
       projectId: 'source', grantId: record!.id, locator: 'b'.repeat(64), canRead: true, canWrite: false,
     } });
+    expect(JSON.parse([...entries.values()][0]!)).toMatchObject({ lastUsedAt: Date.now() });
     const current = (renewed.body as { accessToken: string }).accessToken;
     expect(current).toMatch(/^[\w-]{64}$/u);
     expect(current).not.toBe(original);

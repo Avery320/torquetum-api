@@ -69,7 +69,7 @@ paths:
     get:
       operationId: getProject
       summary: Get Project identity, access and exchange readiness
-      description: Check canRead and canWrite before exchanging geometry. The response also lists the supported Geometry Collection kinds and current transfer limits.
+      description: Check canRead, canWrite and availabilityReason before exchanging geometry. A draft can be paired but reports PROJECT_NOT_RUNNING until opened in Studio. The response lists the supported Geometry Collection kinds and current transfer limits.
       responses:
         "200":
           description: Current Project status
@@ -144,7 +144,7 @@ paths:
     get:
       operationId: readGeometry
       summary: Read a pending Collection published from Asterism
-      description: Press Send on a Geometry Output to publish a Collection by ID. GET returns the pending revision and its strong ETag. Acknowledge it only after adopting the Collection locally.
+      description: Press Send on a Geometry Output to publish the evaluated geometry tree by ID, including any Input port tree modifiers. GET returns the pending revision and its strong ETag. Acknowledge it only after adopting the Collection locally.
       parameters:
         - $ref: "#/components/parameters/ExchangeId"
       responses:
@@ -216,10 +216,11 @@ components:
         projectId: { type: string, minLength: 1 }
         projectName: { type: string, minLength: 1 }
         instanceId: { type: string, format: uuid }
-        canRead: { type: boolean }
-        canWrite: { type: boolean }
+        canRead: { type: boolean, description: Read access in the current Project mode. Exchange requires a running Project. }
+        canWrite: { type: boolean, description: Write access in the current Project mode and availability. A draft may allow pairing before Studio opens. }
         availabilityReason:
           enum: [PROJECT_NOT_RUNNING, PROJECT_SYNC_PENDING, PROJECT_BUSY, READ_ONLY]
+          description: Current restriction. READ_ONLY still permits reading a running synchronized Project.
         kinds:
           type: array
           description: Accepted kind values for items in a Geometry Collection.
@@ -228,7 +229,7 @@ components:
           const: [application/json]
         limits:
           type: object
-          description: Current limits for the request body and the collection's branches, path depth, items, vertices, and triangles.
+          description: Current limits for the request body and the Collection's branches, path depth, items, vertices, triangles and nested geometry groups.
           required: [maxBodyBytes, maxBranches, maxPathDepth, maxItems, maxVertices, maxTriangles, maxGroupDepth]
           properties:
             maxBodyBytes: { type: integer, minimum: 1 }

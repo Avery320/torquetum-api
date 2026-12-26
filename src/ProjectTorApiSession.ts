@@ -116,7 +116,7 @@ export class ProjectTorApiSession<Prepared> {
     this.connection = undefined;
     this.clearInvite();
     // Cancel writes owned by the retiring grants. Delivery storage follows the Project runtime.
-    for (const grant of this.grants.values()) grant.abort.abort();
+    for (const grant of this.grants.values()) this.releaseGrant(grant, old?.projectId);
     this.grants.clear();
     old?.registration?.unregister();
   }
@@ -219,7 +219,14 @@ export class ProjectTorApiSession<Prepared> {
     for (const [token, grant] of this.grants) {
       if (grant.expiresAt > now && (!projectId || this.isRememberedGrantCurrent(projectId, grant))) continue;
       this.grants.delete(token);
-      grant.abort.abort();
+      this.releaseGrant(grant, projectId);
+    }
+  }
+
+  private releaseGrant(grant: Grant, projectId?: string): void {
+    grant.abort.abort();
+    if (projectId && grant.rememberedHash) {
+      this.remembered.updateLastUsed(projectId, grant.rememberedHash, grant.id, grant.lastUsedAt);
     }
   }
 
@@ -259,6 +266,7 @@ export class ProjectTorApiSession<Prepared> {
           || !this.remembered.set(project.projectId, rememberedHash, info)))) {
           return error(503, 'PAIRING_STORAGE_UNAVAILABLE', 'Torquetum could not remember this connection.');
         }
+        if (saved) this.remembered.updateLastUsed(project.projectId, rememberedHash, info.id, now);
         for (const [token, previous] of this.grants) {
           if (previous.id !== info.id) continue;
           this.grants.delete(token);

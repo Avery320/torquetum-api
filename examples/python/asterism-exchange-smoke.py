@@ -43,16 +43,6 @@ def geometry(x):
     }
 
 
-def until_ready(probe, message):
-    deadline = monotonic() + 20
-    while monotonic() < deadline:
-        result = probe()
-        if result is not None:
-            return result
-        sleep(0.2)
-    raise RuntimeError(message)
-
-
 def smoke(input_selector, output_selector):
     """Stage two revisions and read them after the corresponding Asterism actions."""
     port, invite = invitation()
@@ -76,8 +66,13 @@ def smoke(input_selector, output_selector):
             return data, response.headers
 
     def read_receipt(path):
-        reply, _ = request("GET", path)
-        return None if reply["state"] == "pending" else reply
+        deadline = monotonic() + 65
+        while monotonic() < deadline:
+            reply, headers = request("GET", path)
+            if reply["state"] != "pending":
+                return reply
+            sleep(int(headers.get("Retry-After", "1")))
+        raise RuntimeError("Input receipt stayed pending.")
 
     with closing(HTTPConnection("127.0.0.1", port, timeout=65)) as client:
         grant, _ = request("POST", "/pair", body={
@@ -87,6 +82,7 @@ def smoke(input_selector, output_selector):
         project, _ = request("GET", "/project")
         require(all(project[key] == grant[key] for key in ("projectId", "instanceId")), "The paired Project changed.")
         require(project["canWrite"], "A read/write pairing for a standalone project is required.")
+        require(project.get("availabilityReason") != "PROJECT_NOT_RUNNING", "Open the paired Project in Studio before exchanging geometry.")
         input_path = "/asterism/inputs/" + quote(input_selector, safe="")
         output_path = "/asterism/outputs/" + quote(output_selector, safe="")
 
@@ -98,14 +94,14 @@ def smoke(input_selector, output_selector):
             location = API_PREFIX + path
             _, reply_headers = request("PUT", input_path, body=tree, headers=headers, expected=202)
             require(reply_headers.get("Location") == location, "The write returned an unexpected receipt location.")
-            receipt = until_ready(lambda: read_receipt(path), "Input receipt stayed pending.")
+            receipt = read_receipt(path)
             require(receipt["state"] == "committed", "The input write was rejected after admission.")
             result = receipt["result"]
             require(result["httpStatus"] == 200 and result["id"] == input_selector, "Write targeted the wrong input.")
 
             input("In Asterism, press Read on the Input and Send on the Output, then press Enter. ")
             output, delivery = request("GET", output_path)
-            require(output == tree, "The published Output differs from the staged Input.")
+            require(output == tree, "The published Output differs from the staged Input. Check the graph and port tree modifiers.")
             _, reply_headers = request("PUT", input_path, body=tree, headers=headers, expected=202)
             require(reply_headers.get("Location") == location and read_receipt(path) == receipt, "Retry did not reuse the original receipt.")
             request("DELETE", output_path, headers={"If-Match": delivery["ETag"]}, expected=204)

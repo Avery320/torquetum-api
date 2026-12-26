@@ -46,7 +46,7 @@ curl --noproxy '*' -sS "$tor_endpoint/v0.0/pair" \
   --data '{"credential":"<invite>","clientName":"Geometry example"}'
 ```
 
-將 `tor_token` 填成實際的 `accessToken`。後續送入或讀取皆可使用這組授權。用 `GET /v0.0/project` 可查詢 `canRead`、`canWrite`、支援類型 `kinds` 和傳輸上限 `limits`。
+將 `tor_token` 填成實際的 `accessToken`。後續送入或讀取皆可使用這組授權。用 `GET /v0.0/project` 可查詢 `canRead`、`canWrite`、`availabilityReason`、支援類型 `kinds` 和傳輸上限 `limits`。若狀態為 `PROJECT_NOT_RUNNING`，請先在 Studio 開啟該專案。
 
 ```sh
 tor_token='<accessToken>'
@@ -115,7 +115,7 @@ curl --noproxy '*' -sS -i -X DELETE "$tor_endpoint/v0.0/asterism/outputs/result"
 
 ## 往返驗收
 
-在獨立測試專案，把 ID 為 `source` 的 **Geometry Input** 接到 ID 為 `result` 的 **Geometry Output**。執行下列 Python 範例並貼上新配對碼。每次寫入完成後，依提示在 Asterism 按 **Read → Send**，再回終端機按 Enter。範例驗證同 ID 更新、寫入重送和接收後清除。 [Python 範例](examples/python/asterism-exchange-smoke.py)
+在獨立測試專案，把 ID 為 `source` 的 **Geometry Input** 接到 ID 為 `result` 的 **Geometry Output**，並關閉這兩個連接埠的 Tree 修飾。執行下列 Python 範例並貼上新配對碼。每次寫入完成後，依提示在 Asterism 按 **Read → Send**，再回終端機按 Enter。範例驗證同 ID 更新、寫入重送和接收後清除。 [Python 範例](examples/python/asterism-exchange-smoke.py)
 
 ```sh
 python3 examples/python/asterism-exchange-smoke.py source result
@@ -125,7 +125,9 @@ python3 examples/python/asterism-exchange-smoke.py source result
 
 寫入 Input 與讀取 Output 使用相同的 Geometry Collection 格式。外層必填 `schemaVersion: "0.0"`、`units: "m"`、`space: "project"` 和 `branches`。座標使用右手系、Z 軸朝上的專案世界座標，座標與長度以公尺表示，數值須有限。
 
-每個分支包含 `path` 和 `items`。`path` 由一個以上的非負整數組成，例如 `[0, 4]`，同一份 Collection 中不可重複。`items` 可混合多種幾何。讀回時各分支依 `path` 排序，保留分支內的項目順序、`null` 槽和空分支。每次寫入至少需包含一件幾何。
+每個分支包含 `path` 和 `items`。`path` 由一個以上 0 至 2,147,483,647 的整數組成，例如 `[0, 4]`，同一份 Collection 中不可重複。`items` 可混合多種幾何。讀回時各分支依 `path` 排序，保留分支內的項目順序、`null` 槽和空分支。每次寫入至少需包含一件幾何。
+
+Asterism 的 Input／Output 連接埠可設定 Flatten、Graft、Simplify。Geometry Input 的 Output 修飾在 Read 後套用，Geometry Output 的 Input 修飾在 Send 前套用。API 傳輸的是求值後的幾何樹，路徑依上述設定而變化。
 
 | 幾何 | JSON `kind` | 欄位與限制 |
 | --- | --- | --- |
@@ -160,7 +162,7 @@ tests/          TypeScript 工作階段測試和共用橋接樣本
 
 ## 開發與驗收
 
-使用 Node.js 22.12 以上、pnpm 10，以及 Rust 1.91.1 以上。從儲存庫根目錄執行以下命令。
+使用 Node.js 20.19 以上、pnpm 10，以及 Rust 1.91.1 以上。從儲存庫根目錄執行以下命令。
 
 ```sh
 pnpm install --frozen-lockfile

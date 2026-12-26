@@ -18,11 +18,19 @@
         "projectName": "Fixture project",
         "canRead": true,
         "canWrite": true,
-        "kinds": [],
+        "kinds": ["point", "line", "polyline", "plane", "box", "triangle-mesh", "group", "brep-step"],
         "mediaTypes": [
           "application/json"
         ],
-        "limits": {},
+        "limits": {
+          "maxBodyBytes": 33554432,
+          "maxBranches": 4096,
+          "maxPathDepth": 32,
+          "maxItems": 50000,
+          "maxVertices": 250000,
+          "maxTriangles": 250000,
+          "maxGroupDepth": 16
+        },
         "grantId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
         "accessToken": "ERERERERQRGBERERERERESIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIi",
         "expiresAt": "2035-01-01T00:00:00Z"
@@ -43,11 +51,19 @@
         "projectName": "Fixture project",
         "canRead": true,
         "canWrite": true,
-        "kinds": [],
+        "kinds": ["point", "line", "polyline", "plane", "box", "triangle-mesh", "group", "brep-step"],
         "mediaTypes": [
           "application/json"
         ],
-        "limits": {}
+        "limits": {
+          "maxBodyBytes": 33554432,
+          "maxBranches": 4096,
+          "maxPathDepth": 32,
+          "maxItems": 50000,
+          "maxVertices": 250000,
+          "maxTriangles": 250000,
+          "maxGroupDepth": 16
+        }
       }
     },
     "unauthorized": {

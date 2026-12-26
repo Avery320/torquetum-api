@@ -46,7 +46,7 @@ curl --noproxy '*' -sS "$tor_endpoint/v0.0/pair" \
   --data '{"credential":"<invite>","clientName":"Geometry example"}'
 ```
 
-Set `tor_token` to the returned `accessToken` and use it for either direction. Query `GET /v0.0/project` to check `canRead`, `canWrite`, the supported geometry `kinds`, and transfer `limits`.
+Set `tor_token` to the returned `accessToken` and use it for either direction. Query `GET /v0.0/project` to check `canRead`, `canWrite`, `availabilityReason`, the supported geometry `kinds`, and transfer `limits`. When the reason is `PROJECT_NOT_RUNNING`, open the paired Project in Studio before exchanging geometry.
 
 ```sh
 tor_token='<accessToken>'
@@ -113,7 +113,7 @@ curl --noproxy '*' -sS -i -X DELETE "$tor_endpoint/v0.0/asterism/outputs/result"
 
 ## Verify a round trip
 
-In a standalone test Project, connect the **Geometry Input** with ID `source` to the **Geometry Output** with ID `result`. Run this Python example and paste a fresh pairing code. At each prompt, press **Read** and then **Send** in Asterism, then press Enter to read the result. The script verifies two manual exchanges using the same IDs, write retries, and release after acknowledgement. [Python example](examples/python/asterism-exchange-smoke.py)
+In a standalone test Project, connect the **Geometry Input** with ID `source` to the **Geometry Output** with ID `result`, with the tree modifiers disabled on both ports. Run this Python example and paste a fresh pairing code. At each prompt, press **Read** and then **Send** in Asterism, then press Enter to read the result. The script verifies two manual exchanges using the same IDs, write retries, and release after acknowledgement. [Python example](examples/python/asterism-exchange-smoke.py)
 
 ```sh
 python3 examples/python/asterism-exchange-smoke.py source result
@@ -123,7 +123,9 @@ python3 examples/python/asterism-exchange-smoke.py source result
 
 Input writes and Output reads use the same Geometry Collection format. The top-level fields are `schemaVersion: "0.0"`, `units: "m"`, `space: "project"`, and `branches`. Coordinates use the right-handed, Z-up Project world frame. Coordinates and lengths are in metres and must be finite.
 
-Each branch has a `path` and `items`. A path is a nonempty array of nonnegative integers, such as `[0, 4]`, and is unique within the Collection. The items can mix geometry types. On readback, branches are sorted by path, and the order of items, `null` slots, and empty branches are preserved. An Input write requires at least one geometry item.
+Each branch has a `path` and `items`. A path is a nonempty array of integers from 0 to 2,147,483,647, such as `[0, 4]`, and is unique within the Collection. The items can mix geometry types. On readback, branches are sorted by path, and the order of items, `null` slots, and empty branches are preserved. An Input write requires at least one geometry item.
+
+Asterism supports Flatten, Graft and Simplify on Input and Output ports. Geometry Input applies its Output modifiers after Read; Geometry Output applies its Input modifiers before Send. The API transfers the evaluated geometry tree, with paths determined by those settings.
 
 | Geometry | JSON `kind` | Fields and constraints |
 | --- | --- | --- |
@@ -158,7 +160,7 @@ tests/          TypeScript session tests and shared bridge fixture
 
 ## Development
 
-Use Node.js 22.12 or later, pnpm 10 and Rust 1.91.1 or later. Run these checks from the repository root.
+Use Node.js 20.19 or later, pnpm 10 and Rust 1.91.1 or later. Run these checks from the repository root.
 
 ```sh
 pnpm install --frozen-lockfile

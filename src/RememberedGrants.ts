@@ -52,6 +52,13 @@ export class RememberedGrants {
     } catch { return false; }
   }
 
+  updateLastUsed(projectId: string, hash: string, id: string, lastUsedAt: number): void {
+    const current = this.get(projectId, hash);
+    if (current?.id === id && current.lastUsedAt < lastUsedAt) {
+      this.set(projectId, hash, { ...current, lastUsedAt });
+    }
+  }
+
   remove(projectId: string, hash: string): void {
     this.storage?.removeItem(prefix(projectId) + hash);
   }
