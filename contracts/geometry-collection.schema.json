@@ -168,8 +168,8 @@
           }
         },
         {
-          "title": "Mesh",
-          "description": "Vertex positions and triangle indices. The collection carries no normals, UVs, colors, or polygon groups.",
+          "title": "Triangle mesh",
+          "description": "V0.0 mesh with vertex positions and triangle indices.",
           "required": ["positions", "triangles"],
           "properties": {
             "kind": { "const": "triangle-mesh" },
@@ -188,6 +188,24 @@
                 "maxItems": 3,
                 "items": { "$ref": "#/$defs/nonnegativeInt32" }
               }
+            }
+          }
+        },
+        {
+          "title": "Mesh",
+          "description": "Ordered vertices and oriented triangle or quad faces. A quad uses the diagonal from its first to its third vertex. Optional normals and colors have one entry per vertex.",
+          "required": ["positions", "faces"],
+          "properties": {
+            "kind": { "const": "mesh" },
+            "positions": { "type": "array", "minItems": 3, "items": { "$ref": "#/$defs/vec3" } },
+            "faces": {
+              "type": "array", "minItems": 1,
+              "items": { "type": "array", "minItems": 3, "maxItems": 4, "uniqueItems": true, "items": { "$ref": "#/$defs/nonnegativeInt32" } }
+            },
+            "normals": { "type": "array", "items": { "$ref": "#/$defs/vec3" } },
+            "colors": {
+              "type": "array", "description": "Linear-light sRGB red, green and blue channels, followed by opacity. All channels are in [0, 1].",
+              "items": { "type": "array", "minItems": 4, "maxItems": 4, "items": { "type": "number", "minimum": 0, "maximum": 1 } }
             }
           }
         },
