@@ -7,7 +7,7 @@
   "required": ["schemaVersion", "units", "space", "branches"],
   "additionalProperties": false,
   "properties": {
-    "schemaVersion": { "const": "0.0" },
+    "schemaVersion": { "enum": ["0.0", "0.1"] },
     "units": { "const": "m", "description": "Coordinates and lengths are in metres. Embedded STEP uses the units declared in its text." },
     "space": { "const": "project", "description": "Right-handed, Z-up Project world coordinates." },
     "branches": {
@@ -34,7 +34,18 @@
       }
     }
   },
+  "if": { "properties": { "schemaVersion": { "const": "0.0" } } },
+  "then": { "properties": { "branches": { "items": { "properties": {
+    "items": { "items": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/legacyGeometry" }] } }
+  } } } } },
   "$defs": {
+    "legacyGeometry": {
+      "type": "object",
+      "properties": {
+        "kind": { "enum": ["point", "line", "polyline", "plane", "box", "triangle-mesh", "group", "brep-step"] },
+        "members": { "items": { "$ref": "#/$defs/legacyGeometry" } }
+      }
+    },
     "nonnegativeInt32": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
     "vec3": {
       "type": "array",
@@ -100,6 +111,43 @@
             },
             "closed": { "type": "boolean" },
             "domain": { "$ref": "#/$defs/interval", "description": "Curve parameter range. Defaults to 0 through the number of segments." }
+          }
+        },
+        {
+          "title": "Circle",
+          "description": "Plane X points to the seam. The increasing public domain traverses one positive revolution.",
+          "required": ["plane", "radius", "domain"],
+          "properties": {
+            "kind": { "const": "circle" },
+            "plane": { "$ref": "#/$defs/planeFrame", "unevaluatedProperties": false },
+            "radius": { "type": "number", "exclusiveMinimum": 0 },
+            "domain": { "$ref": "#/$defs/interval" }
+          }
+        },
+        {
+          "title": "Circular arc",
+          "description": "Plane X points to the start. The public domain maps linearly to a positive sweep in radians about the plane normal.",
+          "required": ["plane", "radius", "sweep", "domain"],
+          "properties": {
+            "kind": { "const": "arc" },
+            "plane": { "$ref": "#/$defs/planeFrame", "unevaluatedProperties": false },
+            "radius": { "type": "number", "exclusiveMinimum": 0 },
+            "sweep": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 6.283185307179586 },
+            "domain": { "$ref": "#/$defs/interval" }
+          }
+        },
+        {
+          "title": "NURBS curve",
+          "description": "Euclidean poles, one positive weight per pole and the full expanded knot vector. Periodic curves omit repeated wraparound poles. The public domain maps linearly to the active knot interval.",
+          "required": ["points", "degree", "periodic", "weights", "knots", "domain"],
+          "properties": {
+            "kind": { "const": "nurbs" },
+            "points": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/vec3" } },
+            "degree": { "type": "integer", "minimum": 1, "maximum": 25 },
+            "periodic": { "type": "boolean" },
+            "weights": { "type": "array", "minItems": 2, "items": { "type": "number", "exclusiveMinimum": 0 } },
+            "knots": { "type": "array", "minItems": 4, "items": { "type": "number" } },
+            "domain": { "$ref": "#/$defs/interval" }
           }
         },
         {

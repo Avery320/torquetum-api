@@ -225,6 +225,10 @@ components:
           type: array
           description: Accepted kind values for items in a Geometry Collection.
           items: { type: string }
+        collectionVersions:
+          type: array
+          description: Supported Geometry Collection versions. Hosts omitting this field accept 0.0.
+          items: { type: string }
         mediaTypes:
           const: [application/json]
         limits:
