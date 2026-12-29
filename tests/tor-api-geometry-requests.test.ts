@@ -52,7 +52,8 @@ async function setup(storage?: Storage, projectId = 'source') {
     }) });
     state.mode = originalMode;
     expect(response.status).toBe(200);
-    expect(response.body).toMatchObject({ canWrite: !readOnly, limits: { ...geometryLimits, maxBodyBytes } });
+    const { kinds, collectionVersions } = fixture.pair.response.body;
+    expect(response.body).toMatchObject({ kinds, collectionVersions, canWrite: !readOnly, limits: { ...geometryLimits, maxBodyBytes } });
     return (response.body as { accessToken: string }).accessToken;
   }
   const token = await pair();

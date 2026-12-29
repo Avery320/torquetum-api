@@ -18,7 +18,8 @@
         "projectName": "Fixture project",
         "canRead": true,
         "canWrite": true,
-        "kinds": ["point", "line", "polyline", "plane", "box", "triangle-mesh", "group", "brep-step"],
+        "kinds": ["point", "line", "polyline", "circle", "arc", "nurbs", "plane", "box", "triangle-mesh", "group", "brep-step"],
+        "collectionVersions": ["0.0", "0.1"],
         "mediaTypes": [
           "application/json"
         ],
@@ -51,7 +52,8 @@
         "projectName": "Fixture project",
         "canRead": true,
         "canWrite": true,
-        "kinds": ["point", "line", "polyline", "plane", "box", "triangle-mesh", "group", "brep-step"],
+        "kinds": ["point", "line", "polyline", "circle", "arc", "nurbs", "plane", "box", "triangle-mesh", "group", "brep-step"],
+        "collectionVersions": ["0.0", "0.1"],
         "mediaTypes": [
           "application/json"
         ],
